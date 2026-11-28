@@ -4,7 +4,7 @@
 <body>
 <h1>Consultologist packages</h1>
 <p>An apt repository (suite <code>stable</code>, component <code>main</code>, amd64).</p>
-<pre>sudo install -d -m 0755 /etc/apt/keyrings
+<pre>sudo mkdir -p -m 755 /etc/apt/keyrings
 curl -fsSL https://packages.consultologist.ai/key.gpg | sudo tee /etc/apt/keyrings/consultologist.gpg &gt;/dev/null
 echo "deb [signed-by=/etc/apt/keyrings/consultologist.gpg] https://packages.consultologist.ai stable main" | sudo tee /etc/apt/sources.list.d/consultologist.list
 sudo apt update &amp;&amp; sudo apt install factoryctl</pre>

@@ -10,7 +10,7 @@ index with reprepro from nothing, and deploys it to GitHub Pages.
 ## Install
 
 ```sh
-sudo install -d -m 0755 /etc/apt/keyrings
+sudo mkdir -p -m 755 /etc/apt/keyrings
 curl -fsSL https://packages.consultologist.ai/key.gpg | sudo tee /etc/apt/keyrings/consultologist.gpg >/dev/null
 echo "deb [signed-by=/etc/apt/keyrings/consultologist.gpg] https://packages.consultologist.ai stable main" | sudo tee /etc/apt/sources.list.d/consultologist.list
 sudo apt update && sudo apt install factoryctl
@@ -38,6 +38,16 @@ listing them.
 
 A new release appears at the next daily run (04:17 UTC) or when the `publish` workflow is run
 by hand (Actions, Run workflow).
+
+Until a listed project has its first release, the daily run fails with "no source yielded any
+package", by design; nothing is deployed and the live site is kept.
+
+GitHub disables scheduled workflows in a public repository after 60 days without repository
+activity ("In a public repository, scheduled workflows are automatically disabled when no
+repository activity has occurred in 60 days", GitHub's page *Disabling and enabling a workflow*,
+read 2026-11-28; what counts as activity is not defined there, *to verify*). This repository
+gets few commits, so the daily run may stop silently: run `publish` by hand (Actions, Run
+workflow) or re-enable it there, and after any release check that it has run.
 
 ## Signing
 
