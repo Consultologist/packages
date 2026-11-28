@@ -33,7 +33,7 @@ cp /work/conf/gpg.conf "$GNUPGHOME/gpg.conf"
 # ---- fixtures ----
 mkdeb() { # dir package version
   local b; b=$(mktemp -d); mkdir "$b/DEBIAN"
-  printf 'Package: %s\nVersion: %s\nArchitecture: %s\n%sPriority: optional\nMaintainer: T <t@example.invalid>\nDescription: test\n' "$2" "$3" "${ARCH:-amd64}" "${SECTION-Section: utils$'\n'}" > "$b/DEBIAN/control"
+  printf 'Package: %s\nVersion: %s\nArchitecture: %s\n%s%sMaintainer: T <t@example.invalid>\nDescription: test\n' "$2" "$3" "${ARCH:-amd64}" "${SECTION-Section: utils$'\n'}" "${PRIORITY-Priority: optional$'\n'}" > "$b/DEBIAN/control"
   dpkg-deb --build "$b" "$1/$2_$3_${ARCH:-amd64}.deb" >/dev/null
 }
 release() { # base tag package version -> $base/Consultologist/factoryctl/$tag
@@ -153,6 +153,7 @@ else bad empty_source_skipped "$(cat "$o.log")"; fi
 b=$(fresh); mkdir -p "$b"; o=$(fresh)/out
 if run "$b" "$o"; then bad nothing_to_publish_fails "exit 0"
 elif [ -e "$o" ]; then bad nothing_to_publish_fails "out exists"
+elif ! grep -q 'no source yielded any package' "$o.log"; then bad nothing_to_publish_fails "$(cat "$o.log")"
 else ok nothing_to_publish_fails; fi
 # 14 a package on two sources' lists is refused
 b=$(fresh); o=$(fresh)/out; s=$(fresh)/s.toml
@@ -160,6 +161,18 @@ printf '[[source]]\nrepository = "A/a"\npackages = ["same"]\n[[source]]\nreposit
 if ./scripts/publish.sh --sources "$s" --from-dir "$b" --out "$o" >"$o.log" 2>&1; then bad duplicate_package_refused "exit 0"
 elif grep -q 'on two sources' "$o.log" && [ ! -e "$o" ]; then ok duplicate_package_refused
 else bad duplicate_package_refused "$(cat "$o.log")"; fi
+
+# 15 version order (0.10.0 is newer than 0.9.0)
+b=$(fresh); o=$(fresh)/out; release "$b" v0.9.0 factoryctl 0.9.0-1 >/dev/null; release "$b" v0.10.0 factoryctl 0.10.0-1 >/dev/null
+if run "$b" "$o" && grep -q '^Version: 0.10.0-1' "$o/dists/stable/main/binary-amd64/Packages" \
+   && [ "$(grep -c '^Version:' "$o/dists/stable/main/binary-amd64/Packages")" = 1 ]; then ok version_order_0_10_beats_0_9
+else bad version_order_0_10_beats_0_9 "$(cat "$o.log")"; fi
+# 16 a bad newest release fails the run: no fallback to the older one
+b=$(fresh); release "$b" v0.1.0 factoryctl 0.1.0-1 >/dev/null; d=$(release "$b" v0.1.1 factoryctl 0.1.1-1); printf x >> "$d"/*.deb
+refuse bad_newest_no_fallback 'checksum mismatch' "$b"
+# 17 missing Priority
+b=$(fresh); d=$b/Consultologist/factoryctl/v0.1.0; mkdir -p "$d"; PRIORITY='' mkdeb "$d" factoryctl 0.1.0-1; resum "$d"
+refuse missing_priority_refused 'no Priority' "$b"
 
 # 8 strict sources.toml
 for case in 'bad name|[[source]]\nrepository = "../x"\npackages = ["a1"]' \
