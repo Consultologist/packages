@@ -35,9 +35,9 @@ jobs:
           set -euo pipefail
           gnupghome=$(mktemp -d)
           chmod 0700 "$gnupghome"
-          printf 'personal-digest-preferences SHA512\ncert-digest-algo SHA512\ndigest-algo SHA512\n' > "$gnupghome/gpg.conf"
+          cp conf/gpg.conf "$gnupghome/gpg.conf"
           printf '%s' "$APT_SIGNING_KEY" | GNUPGHOME="$gnupghome" gpg --batch --quiet --import
-          GNUPGHOME="$gnupghome" gpg --batch --list-secret-keys --keyid-format long
+          echo "signing key imported"
           echo "GNUPGHOME=$gnupghome" >> "$GITHUB_ENV"
 
       - name: Build the signed index
@@ -47,7 +47,9 @@ jobs:
 
       - name: Remove the signing key
         if: always()
-        run: rm -rf "$GNUPGHOME"
+        run: |
+          gpgconf --kill gpg-agent || true
+          rm -rf "$GNUPGHOME"
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
         with:

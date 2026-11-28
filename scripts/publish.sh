@@ -74,41 +74,64 @@ parse_sources() {
   fi
 }
 
-# ---- one release's files in $1 (dir): check them, print the accepted debs ----
+# ---- helper: debfield VAR FILE FIELD (dies naming the file if dpkg-deb fails) ----
+debfield() {
+  local dfv_
+  dfv_=$(dpkg-deb -f "$2" "$3") || die "dpkg-deb cannot read ${2##*/}"
+  printf -v "$1" '%s' "$dfv_"
+}
+
+# ---- one release's files in $1 (dir) of tag $4: check them or die ----
+re_sum='^[0-9a-f]{64}\ [\ \*][^/[:space:]]+$'
 check_release() {
-  local dir=$1 allowed=$2 label=$3 f name pkg arch listed n=0
+  local dir=$1 allowed=$2 label=$3 tag=$4 f name line hash own pkg arch ver fld v n=0
+  local -A sums=()
   [ -f "$dir/SHA256SUMS" ] || die "$label: no SHA256SUMS"
-  # no path components in SHA256SUMS names
-  if awk 'NF >= 2 { n = $2; sub(/^\*/, "", n); if (n ~ /\//) bad = 1 } END { exit !bad }' "$dir/SHA256SUMS"; then
-    die "$label: SHA256SUMS names a path"
-  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ $re_sum ]] || die "$label: malformed SHA256SUMS line"
+    name=${line:66}
+    [ -z "${sums[$name]+x}" ] || die "$label: $name is listed twice in SHA256SUMS"
+    sums[$name]=${line:0:64}
+  done < "$dir/SHA256SUMS"
   for f in "$dir"/*.deb; do
     [ -e "$f" ] || break
     name=${f##*/}
     [[ $name =~ $re_deb ]] || die "$label: odd file name: $name"
-    listed=$(awk -v n="$name" '{ m = $2; sub(/^\*/, "", m); if (m == n) c++ } END { print c + 0 }' "$dir/SHA256SUMS")
-    [ "$listed" -eq 1 ] || die "$label: $name is not listed exactly once in SHA256SUMS"
+    [ -n "${sums[$name]+x}" ] || die "$label: $name is not listed in SHA256SUMS"
+    hash=$(sha256sum "$f") || die "$label: cannot hash $name"
+    own=${hash%% *}
+    [ "$own" = "${sums[$name]}" ] || die "$label: checksum mismatch for $name"
     n=$((n + 1))
   done
   [ $n -gt 0 ] || die "$label: no .deb"
-  (cd "$dir" && sha256sum --check --ignore-missing --quiet SHA256SUMS >/dev/null) \
-    || die "$label: checksum mismatch"
   for f in "$dir"/*.deb; do
     name=${f##*/}
-    pkg=$(dpkg-deb -f "$f" Package) || die "$label: $name is not a readable .deb"
+    debfield pkg "$f" Package
     case " $allowed " in
       *" $pkg "*) ;;
       *) die "$label: $name is package '$pkg', not on this source's list ($allowed)" ;;
     esac
-    arch=$(dpkg-deb -f "$f" Architecture)
+    debfield arch "$f" Architecture
     [ "$arch" = amd64 ] || die "$label: $name has architecture '$arch', not amd64"
+    debfield ver "$f" Version
+    [[ $ver == "${tag#v}" || $ver == "${tag#v}"-* ]] || die "$label: $name has Version '$ver', not the tag's ${tag#v}"
     for fld in Section Priority; do
-      [ -n "$(dpkg-deb -f "$f" "$fld")" ] || die "$label: $name has no $fld field"
+      debfield v "$f" "$fld"
+      [ -n "$v" ] || die "$label: $name has no $fld field"
     done
   done
 }
 
 parse_sources
+
+# one package name may be on only one source's list
+all_pkgs=""
+for i in "${!repos[@]}"; do
+  for p in ${pkgs[i]}; do
+    case " $all_pkgs " in *" $p "*) die "sources.toml: package $p is on two sources' lists" ;; esac
+    all_pkgs="$all_pkgs $p"
+  done
+done
 
 mkdir -p "$work/conf" "$work/rel"
 cp "$root/conf/distributions.in" "$work/conf/distributions"
@@ -125,37 +148,46 @@ for i in "${!repos[@]}"; do
       [ -e "$d/draft" ] || [ -e "$d/prerelease" ] || tags+=("$t")
     done
   else
-    mapfile -t tags < <(gh release list --repo "$repo" --limit 1000 \
+    listing=$(gh release list --repo "$repo" --limit 1000 \
       --json tagName,isDraft,isPrerelease \
       --jq '.[] | select((.isDraft | not) and (.isPrerelease | not)) | .tagName') \
       || die "cannot list releases of $repo"
+    [ -z "$listing" ] || mapfile -t tags <<< "$listing"
   fi
   valid=()
   for t in "${tags[@]}"; do
     if [[ $t =~ $re_tag ]]; then valid+=("$t"); else echo "publish: ignoring release $repo $t (not vX.Y.Z)"; fi
   done
-  [ ${#valid[@]} -gt 0 ] || die "$repo: no usable release"
-  mapfile -t sorted < <(printf '%s\n' "${valid[@]}" | sort -V)
-  for t in "${sorted[@]}"; do
-    label="$repo $t"
-    d="$work/rel/$i/$t"
-    mkdir -p "$d"
-    if [ -n "$from_dir" ]; then
-      cp "$from_dir/$repo/$t"/*.deb "$from_dir/$repo/$t/SHA256SUMS" "$d"/ 2>/dev/null \
-        || die "$label: files missing"
-    else
-      gh release download "$t" --repo "$repo" --pattern '*.deb' --pattern SHA256SUMS --dir "$d" \
-        || die "$label: download failed"
-    fi
-    check_release "$d" "${pkgs[i]}" "$label"
-  done
-  for t in "${sorted[@]}"; do
-    for f in "$work/rel/$i/$t"/*.deb; do
-      reprepro -b "$work" includedeb stable "$f" >/dev/null || die "reprepro refused $f"
-      total=$((total + 1))
-    done
+  if [ ${#valid[@]} -eq 0 ]; then
+    echo "publish: $repo has no usable release yet; skipped"
+    continue
+  fi
+  t=$(printf '%s\n' "${valid[@]}" | sort -V | tail -n 1)
+  label="$repo $t"
+  d="$work/rel/$i/$t"
+  mkdir -p "$d"
+  if [ -n "$from_dir" ]; then
+    cp "$from_dir/$repo/$t"/*.deb "$from_dir/$repo/$t/SHA256SUMS" "$d"/ 2>/dev/null \
+      || die "$label: files missing"
+  else
+    gh release download "$t" --repo "$repo" --pattern '*.deb' --pattern SHA256SUMS --dir "$d" \
+      || die "$label: download failed"
+  fi
+  check_release "$d" "${pkgs[i]}" "$label" "$t"
+  for f in "$d"/*.deb; do
+    reprepro -b "$work" includedeb stable "$f" >/dev/null || die "reprepro refused ${f##*/}"
+    total=$((total + 1))
   done
 done
+
+[ "$total" -gt 0 ] || die "no source yielded any package; nothing to publish"
+
+# defence in depth: every package in the built index is on a list
+packages_file=$work/dists/stable/main/binary-amd64/Packages
+[ -f "$packages_file" ] || die "no Packages index was made"
+while IFS= read -r p; do
+  case " $all_pkgs " in *" $p "*) ;; *) die "index holds package '$p', which is on no list" ;; esac
+done < <(awk '/^Package: / { print $2 }' "$packages_file")
 
 # ---- assemble out/ only now: everything above has passed ----
 key=$work/key.gpg

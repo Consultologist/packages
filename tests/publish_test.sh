@@ -28,13 +28,13 @@ GNUPGHOME=$adm gpg --batch --export-secret-subkeys "$fpr" > /tmp/subkey.gpg
 GNUPGHOME=$(mktemp -d); export GNUPGHOME; chmod 700 "$GNUPGHOME"
 gpg --batch --quiet --import /tmp/subkey.gpg 2>/dev/null
 # P13: digests
-printf 'personal-digest-preferences SHA512\ncert-digest-algo SHA512\ndigest-algo SHA512\n' > "$GNUPGHOME/gpg.conf"
+cp /work/conf/gpg.conf "$GNUPGHOME/gpg.conf"
 
 # ---- fixtures ----
 mkdeb() { # dir package version
   local b; b=$(mktemp -d); mkdir "$b/DEBIAN"
-  printf 'Package: %s\nVersion: %s\nArchitecture: amd64\nSection: utils\nPriority: optional\nMaintainer: T <t@example.invalid>\nDescription: test\n' "$2" "$3" > "$b/DEBIAN/control"
-  dpkg-deb --build "$b" "$1/$2_$3_amd64.deb" >/dev/null
+  printf 'Package: %s\nVersion: %s\nArchitecture: %s\n%sPriority: optional\nMaintainer: T <t@example.invalid>\nDescription: test\n' "$2" "$3" "${ARCH:-amd64}" "${SECTION-Section: utils$'\n'}" > "$b/DEBIAN/control"
+  dpkg-deb --build "$b" "$1/$2_$3_${ARCH:-amd64}.deb" >/dev/null
 }
 release() { # base tag package version -> $base/Consultologist/factoryctl/$tag
   local d=$1/Consultologist/factoryctl/$2; mkdir -p "$d"
@@ -108,6 +108,58 @@ if run "$b" "$o"; then
   if grep -q '^Version: 0.1.1-1' "$P"; then ok newest_version_indexed; else bad newest_version_indexed "no 0.1.1"; fi
   [ "$(grep -c '^Version:' "$P")" = 1 ] && ok reprepro_keeps_one_version || bad reprepro_keeps_one_version "$(grep -c '^Version:' "$P") versions"
 else bad newest_version_indexed "$(cat "$o.log")"; fi
+
+# refusal helper: refuse NAME WANT_REGEX BASE   (BASE already prepared)
+refuse() {
+  local n=$1 want=$2 base=$3 o; o=$(fresh)/out
+  if run "$base" "$o"; then bad "$n" "exit 0"
+  elif [ -e "$o" ]; then bad "$n" "out exists"
+  elif grep -qE "$want" "$o.log"; then ok "$n"
+  else bad "$n" "$(cat "$o.log")"; fi
+}
+resum() { (cd "$1" && sha256sum ./*.deb | sed 's| \./| |' > SHA256SUMS); }
+
+# 9 SHA256SUMS read one way only
+b=$(fresh); d=$(release "$b" v0.1.0 factoryctl 0.1.0-1)
+printf 'x' > "$d/pad"; sed -i 's|$| junk|' "$d/SHA256SUMS"
+refuse sums_trailing_junk_refused 'malformed SHA256SUMS' "$b"
+b=$(fresh); d=$(release "$b" v0.1.0 factoryctl 0.1.0-1)
+sed -i 's|  factoryctl|  sub/factoryctl|' "$d/SHA256SUMS"
+refuse sums_path_refused 'malformed SHA256SUMS' "$b"
+b=$(fresh); d=$(release "$b" v0.1.0 factoryctl 0.1.0-1); l=$(cat "$d/SHA256SUMS"); printf "%s\n" "$l" >> "$d/SHA256SUMS"
+refuse sums_duplicate_refused 'listed twice' "$b"
+# 10 Section/Priority, architecture, Version/tag, tag form, odd name
+b=$(fresh); d=$b/Consultologist/factoryctl/v0.1.0; mkdir -p "$d"; SECTION='' mkdeb "$d" factoryctl 0.1.0-1; resum "$d"
+refuse missing_section_refused 'no Section' "$b"
+b=$(fresh); d=$b/Consultologist/factoryctl/v0.1.0; mkdir -p "$d"; ARCH=arm64 mkdeb "$d" factoryctl 0.1.0-1; (cd "$d" && sha256sum ./*.deb | sed 's| \./| |' > SHA256SUMS)
+refuse wrong_architecture_refused 'not amd64' "$b"
+b=$(fresh); release "$b" v0.1.0 factoryctl 0.2.0-1 >/dev/null
+refuse version_tag_mismatch_refused "not the tag's" "$b"
+b=$(fresh); d=$b/Consultologist/factoryctl/v0.1.0; mkdir -p "$d"; mkdeb "$d" factoryctl 0.1.0-1; mv "$d/factoryctl_0.1.0-1_amd64.deb" "$d/Odd_Name.deb"; resum "$d"
+refuse odd_asset_name_refused 'odd file name' "$b"
+# 11 tag not vX.Y.Z is skipped with a log line; the valid one is published
+b=$(fresh); o=$(fresh)/out; release "$b" v0.1.0 factoryctl 0.1.0-1 >/dev/null; release "$b" nightly factoryctl 9.9.9-1 >/dev/null
+if run "$b" "$o" && grep -q 'ignoring release .* nightly' "$o.log" && grep -q '^Version: 0.1.0-1' "$o/dists/stable/main/binary-amd64/Packages"; then ok odd_tag_skipped
+else bad odd_tag_skipped "$(cat "$o.log")"; fi
+# 12 only the newest release is fetched: an old release with a bad checksum does not block
+b=$(fresh); o=$(fresh)/out; d=$(release "$b" v0.1.0 factoryctl 0.1.0-1); printf x >> "$d"/*.deb; release "$b" v0.1.1 factoryctl 0.1.1-1 >/dev/null
+if run "$b" "$o" && grep -q '^Version: 0.1.1-1' "$o/dists/stable/main/binary-amd64/Packages"; then ok old_bad_release_does_not_block
+else bad old_bad_release_does_not_block "$(cat "$o.log")"; fi
+# 13 empty source skipped; all empty fails and makes no out
+b=$(fresh); o=$(fresh)/out; release "$b" v0.1.0 factoryctl 0.1.0-1 >/dev/null
+s=$(fresh)/s.toml; printf '[[source]]\nrepository = "Other/repo"\npackages = ["other"]\n[[source]]\nrepository = "Consultologist/factoryctl"\npackages = ["factoryctl"]\n' > "$s"
+if ./scripts/publish.sh --sources "$s" --from-dir "$b" --out "$o" >"$o.log" 2>&1 && grep -q 'Other/repo has no usable release' "$o.log"; then ok empty_source_skipped
+else bad empty_source_skipped "$(cat "$o.log")"; fi
+b=$(fresh); mkdir -p "$b"; o=$(fresh)/out
+if run "$b" "$o"; then bad nothing_to_publish_fails "exit 0"
+elif [ -e "$o" ]; then bad nothing_to_publish_fails "out exists"
+else ok nothing_to_publish_fails; fi
+# 14 a package on two sources' lists is refused
+b=$(fresh); o=$(fresh)/out; s=$(fresh)/s.toml
+printf '[[source]]\nrepository = "A/a"\npackages = ["same"]\n[[source]]\nrepository = "B/b"\npackages = ["same"]\n' > "$s"
+if ./scripts/publish.sh --sources "$s" --from-dir "$b" --out "$o" >"$o.log" 2>&1; then bad duplicate_package_refused "exit 0"
+elif grep -q 'on two sources' "$o.log" && [ ! -e "$o" ]; then ok duplicate_package_refused
+else bad duplicate_package_refused "$(cat "$o.log")"; fi
 
 # 8 strict sources.toml
 for case in 'bad name|[[source]]\nrepository = "../x"\npackages = ["a1"]' \
