@@ -1,0 +1,5 @@
+# The projects whose GitHub releases are published here.
+# Each [[source]] has exactly a repository and the package names it may publish.
+[[source]]
+repository = "Consultologist/factoryctl"
+packages = ["factoryctl"]
