@@ -1,0 +1,7 @@
+Origin: Consultologist
+Label: Consultologist
+Suite: stable
+Codename: stable
+Architectures: amd64
+Components: main
+SignWith: yes

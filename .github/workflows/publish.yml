@@ -1,0 +1,56 @@
+name: publish
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: https://packages.consultologist.ai/
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install reprepro
+        run: sudo apt-get update -qq && sudo apt-get install -y reprepro
+
+      - name: Import the signing subkey
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          gnupghome=$(mktemp -d)
+          chmod 0700 "$gnupghome"
+          printf 'personal-digest-preferences SHA512\ncert-digest-algo SHA512\ndigest-algo SHA512\n' > "$gnupghome/gpg.conf"
+          printf '%s' "$APT_SIGNING_KEY" | GNUPGHOME="$gnupghome" gpg --batch --quiet --import
+          GNUPGHOME="$gnupghome" gpg --batch --list-secret-keys --keyid-format long
+          echo "GNUPGHOME=$gnupghome" >> "$GITHUB_ENV"
+
+      - name: Build the signed index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/publish.sh
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -rf "$GNUPGHOME"
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: out
+
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
